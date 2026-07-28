@@ -1,0 +1,210 @@
+require('dotenv').config();
+const path = require('path');
+const fs = require('fs');
+const crypto = require('crypto');
+const express = require('express');
+const cookieParser = require('cookie-parser');
+const cron = require('node-cron');
+const helmet = require('helmet');
+const cors = require('cors');
+const morgan = require('morgan');
+const rateLimit = require('express-rate-limit');
+const winston = require('winston');
+require('winston-daily-rotate-file');
+
+const { db, initSchema } = require('./db/database');
+const { pageAuth } = require('./middleware/auth');
+const { honeypot, hmacVerify, recordVerifyFail, isBlocked, blockMiddleware } = require('./middleware/security');
+
+const authRoutes = require('./routes/auth');
+const keysRoutes = require('./routes/keys');
+const usersRoutes = require('./routes/users');
+const promosRoutes = require('./routes/promos');
+const dashboardRoutes = require('./routes/dashboard');
+const slotRoutes = require('./routes/slot');
+const cooldownRoutes = require('./routes/cooldown');
+const fireRoutes = require('./routes/fire');
+const adminRoutes = require('./routes/admin');
+
+initSchema();
+
+// ----- Logging (rotated daily) -----
+const LOG_DIR = path.join(__dirname, '..', 'logs');
+try { fs.mkdirSync(LOG_DIR, { recursive: true }); } catch (_) {}
+
+const accessTransport = new winston.transports.DailyRotateFile({
+  dirname: LOG_DIR,
+  filename: 'access-%DATE%.log',
+  datePattern: 'YYYY-MM-DD',
+  maxSize: '10m',
+  maxFiles: '14d',
+});
+const securityTransport = new winston.transports.DailyRotateFile({
+  dirname: LOG_DIR,
+  filename: 'security-%DATE%.log',
+  datePattern: 'YYYY-MM-DD',
+  maxSize: '10m',
+  maxFiles: '30d',
+});
+const accessLogger = winston.createLogger({ transports: [accessTransport] });
+const securityLogger = winston.createLogger({ transports: [securityTransport, new winston.transports.Console()] });
+
+// Make securityLogger available to middleware
+global.securityLogger = securityLogger;
+
+// ----- Express setup -----
+const app = express();
+app.disable('x-powered-by');
+app.set('trust proxy', 1);
+
+// Helmet
+app.use(helmet({
+  contentSecurityPolicy: {
+    useDefaults: true,
+    directives: {
+      "default-src": ["'self'"],
+      "script-src":  ["'self'", "'unsafe-inline'", "'unsafe-hashes'", "https://static.cloudflareinsights.com"],
+      "style-src":   ["'self'", "'unsafe-inline'", "https:"],
+      "img-src":     ["'self'", "data:", "https:"],
+      "font-src":    ["'self'", "https:", "data:"],
+      "connect-src": ["'self'"], "script-src-attr": ["'unsafe-inline'"],
+    },
+  },
+  crossOriginEmbedderPolicy: false,
+}));
+
+// CORS — restrict to amitbrand.shop origin (and same-origin)
+const ALLOWED_ORIGIN = process.env.ALLOWED_ORIGIN || 'https://amitbrand.shop';
+app.use(cors({
+  origin: (origin, cb) => {
+    if (!origin) return cb(null, true);
+    if (origin === ALLOWED_ORIGIN) return cb(null, true);
+    return cb(null, false);
+  },
+  credentials: true,
+}));
+
+// Body limits — 10kb is plenty for our endpoints
+app.use(express.json({ limit: '10kb' }));
+app.use(express.urlencoded({ extended: true, limit: '10kb' }));
+app.use(cookieParser());
+
+// HTTP access log
+app.use(morgan('combined', { stream: { write: (m) => accessLogger.info(m.trim()) } }));
+
+// Static
+app.use('/static', express.static(path.join(__dirname, 'public')));
+
+// ----- Rate limits -----
+const globalLimiter = rateLimit({
+  windowMs: 60 * 1000, max: 100,
+  standardHeaders: true, legacyHeaders: false,
+  message: { error: 'rate_limited' }
+});
+const verifyLimiter = rateLimit({
+  windowMs: 60 * 1000, max: 20,
+  standardHeaders: true, legacyHeaders: false,
+  keyGenerator: (req) => req.ip,
+  message: { valid: false, reason: 'rate_limited' }
+});
+
+app.use(globalLimiter);
+
+// IP-block middleware (brute force) for verify endpoint
+app.use('/api/keys/verify', blockMiddleware, verifyLimiter, hmacVerify);
+
+// ----- Honeypot -----
+app.use(honeypot);
+
+// ----- Health -----
+app.get('/health', (_req, res) => res.json({ status: 'ok', ts: Date.now() }));
+app.get('/api/health', (_req, res) => res.json({ ok: true, time: new Date().toISOString() }));
+
+// ----- API routes -----
+app.use('/auth', authRoutes);            // /auth/login (admin), /auth/logout, /auth/me, /auth/change-password
+app.use('/api/keys', keysRoutes);
+app.use('/api/users', usersRoutes);
+app.use('/api/promos', promosRoutes);
+app.use('/api/dashboard', dashboardRoutes);
+app.use('/api/fire', fireRoutes);
+app.use('/api/slot', slotRoutes);
+app.use('/api/cooldown', cooldownRoutes);
+app.use('/api/admin', adminRoutes);
+
+// Expose verify failure recorder to keys route via middleware shim
+app.use((req, _res, next) => { req.recordVerifyFail = recordVerifyFail; next(); });
+
+// ----- Admin panel pages (mounted under obfuscated ADMIN_PATH) -----
+const ADMIN_PATH = process.env.ADMIN_PATH || '/mgmt';
+const sendPage = (file) => (_req, res) => res.sendFile(path.join(__dirname, 'views', file));
+
+app.get('/', (req, res) => {
+  const tok = req.cookies && req.cookies.token;
+  if (tok) return res.redirect(`${ADMIN_PATH}/dashboard`);
+  return res.redirect(`${ADMIN_PATH}/login`);
+});
+
+app.get(`${ADMIN_PATH}/login`, sendPage('login.html'));
+app.get(`${ADMIN_PATH}/dashboard`, pageAuth, sendPage('dashboard.html'));
+app.get(`${ADMIN_PATH}/keys`, pageAuth, sendPage('keys.html'));
+app.get(`${ADMIN_PATH}/users`, pageAuth, sendPage('users.html'));
+app.get(`${ADMIN_PATH}/promos`, pageAuth, sendPage('promos.html'));
+app.get(`${ADMIN_PATH}/admin-stats`, pageAuth, sendPage('admin-stats.html'));
+app.get(`${ADMIN_PATH}/change-password`, pageAuth, sendPage('change-password.html'));
+
+// Backward-compat redirects (legacy URLs → new admin path)
+app.get('/login', (_req, res) => res.redirect(`${ADMIN_PATH}/login`));
+app.get('/dashboard', (_req, res) => res.redirect(`${ADMIN_PATH}/dashboard`));
+app.get('/keys', (_req, res) => res.redirect(`${ADMIN_PATH}/keys`));
+app.get('/users', (_req, res) => res.redirect(`${ADMIN_PATH}/users`));
+app.get('/promos', (_req, res) => res.redirect(`${ADMIN_PATH}/promos`));
+app.get('/admin-stats', (_req, res) => res.redirect(`${ADMIN_PATH}/admin-stats`));
+app.get('/change-password', (_req, res) => res.redirect(`${ADMIN_PATH}/change-password`));
+
+// /register page is REMOVED. Public registration disabled.
+app.get('/register', (_req, res) => res.status(410).send('Registration disabled'));
+
+// ----- Cron: auto-expire keys daily at 03:00 -----
+cron.schedule('0 3 * * *', () => {
+  const r = db.prepare("UPDATE license_keys SET status = 'expired' WHERE expires_at <= datetime('now') AND status != 'revoked' AND status != 'expired'").run();
+  securityLogger.info(`[cron] expired ${r.changes} keys`);
+});
+
+// Verify-fail watcher: alert if > 50 fails in last hour
+cron.schedule('*/5 * * * *', () => {
+  try {
+    const fails = require('./middleware/security').recentVerifyFails();
+    if (fails > 50) {
+      securityLogger.warn(`[alert] ${fails} verify failures in the last hour`);
+    }
+  } catch (_) {}
+});
+
+// ----- File integrity check -----
+try {
+  const integrityPath = path.join(__dirname, 'integrity.json');
+  if (fs.existsSync(integrityPath)) {
+    const expected = JSON.parse(fs.readFileSync(integrityPath, 'utf8'));
+    let bad = 0;
+    for (const [rel, exp] of Object.entries(expected)) {
+      const fp = path.join(__dirname, rel);
+      if (!fs.existsSync(fp)) { bad++; continue; }
+      const got = crypto.createHash('sha256').update(fs.readFileSync(fp)).digest('hex');
+      if (got !== exp) {
+        bad++;
+        securityLogger.warn(`[integrity] mismatch: ${rel} expected=${exp} got=${got}`);
+      }
+    }
+    if (bad === 0) securityLogger.info('[integrity] OK — all monitored files intact');
+    else securityLogger.error(`[integrity] ${bad} file(s) failed verification — investigate`);
+  } else {
+    securityLogger.info('[integrity] integrity.json not present — skipping (run scripts/gen-integrity.js)');
+  }
+} catch (e) {
+  securityLogger.error(`[integrity] check error: ${e.message}`);
+}
+
+const PORT = parseInt(process.env.PORT, 10) || 3000;
+app.listen(PORT, '0.0.0.0', () => {
+  securityLogger.info(`SOUL DD Panel listening on :${PORT} | ADMIN_PATH=${ADMIN_PATH}`);
+});

@@ -1,0 +1,491 @@
+# Full Deployment Guide - Soul DD Panel
+
+**Last Updated:** 2026-06-09  
+**App:** Node.js (Express/Fastify) with SQLite  
+**VPS:** Ubuntu 22.04 on AWS EC2  
+
+---
+
+## Prerequisites
+
+- VPS IP address (e.g., ``)
+- Domain name (e.g., `domain`)
+- SSH key (`.pem` file)
+- Access to domain registrar for DNS
+
+---
+
+## Phase 1: Initial VPS Setup
+
+### 1.1 Connect to VPS
+
+```bash
+ssh -i "YOUR_KEY.pem" ubuntu@YOUR_VPS_IP
+```
+
+### 1.2 Clean and Extract Site Files
+
+```bash
+cd /home/ubuntu
+rm -rf * .*
+```
+
+Upload `site.zip` from your local machine:
+
+```powershell
+# On Windows PowerShell
+scp -i "soul.pem" "C:\Users\soulc\Downloads\site.zip" ubuntu@YOUR_VPS_IP:/home/ubuntu/
+```
+
+Extract on VPS:
+
+```bash
+unzip site.zip -d site/
+cd site
+ls -la
+```
+
+### 1.3 Install Node Dependencies
+
+```bash
+npm install
+```
+
+Wait for completion. Check for errors in output.
+
+---
+
+## Phase 2: Configure Environment
+
+### 2.1 Check Current .env
+
+```bash
+cat .env
+```
+
+### 2.2 Update Domain in .env
+
+Edit the file:
+
+```bash
+nano .env
+```
+
+Find and update:
+
+```
+ALLOWED_ORIGIN=https://domain-here
+```
+
+**Replace `domain-here` with your actual domain.**
+
+Save and exit: **Ctrl+X**, then **Y**, then **Enter**.
+
+### 2.3 Verify Key Values
+
+Critical variables (should already be set):
+
+```
+PORT=3000
+NODE_ENV=production
+JWT_SECRET=<32+ char key>
+E2E_KEY_V1=<base64>
+HMAC_SECRET=<hex key>
+```
+
+Do NOT modify these unless you know what you're doing.
+
+---
+
+## Phase 3: Start Application
+
+### 3.1 Install PM2 (Process Manager)
+
+```bash
+sudo npm install -g pm2
+```
+
+### 3.2 Start App
+
+```bash
+pm2 start app.js --name "soul-dd"
+```
+
+### 3.3 Enable Auto-Restart on Boot
+
+```bash
+pm2 startup
+pm2 save
+```
+
+### 3.4 Verify It's Running
+
+```bash
+pm2 logs soul-dd
+```
+
+You should see:
+
+```
+SOUL DD PANEL v4.2.0 — port 3000
+Mobile entrypoints: /api/x, /api/keys/verify, /api/slot/status, /api/cooldown/status
+```
+
+If errors appear, share them. If clean, proceed to Phase 4.
+
+---
+
+## Phase 4: Nginx Reverse Proxy Setup
+
+### 4.1 Install Nginx & Certbot
+
+```bash
+sudo apt update
+sudo apt install nginx certbot python3-certbot-nginx -y
+```
+
+### 4.2 Create Nginx Config
+
+```bash
+sudo nano /etc/nginx/sites-available/domain-here
+```
+
+**Replace `domain-here` with your actual domain in the code below:**
+
+```nginx
+server {
+    listen 80;
+    server_name domain-here;
+
+    location / {
+        proxy_pass http://localhost:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection 'upgrade';
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_cache_bypass $http_upgrade;
+    }
+}
+```
+
+Save: **Ctrl+X**, **Y**, **Enter**.
+
+### 4.3 Enable Nginx Config
+
+```bash
+sudo ln -s /etc/nginx/sites-available/domain-here /etc/nginx/sites-enabled/
+```
+
+### 4.4 Test Nginx Config
+
+```bash
+sudo nginx -t
+```
+
+Should output:
+
+```
+nginx: the configuration file /etc/nginx/nginx.conf syntax is ok
+nginx: configuration file /etc/nginx/nginx.conf test is successful
+```
+
+### 4.5 Restart Nginx
+
+```bash
+sudo systemctl restart nginx
+sudo systemctl enable nginx
+```
+
+### 4.6 Verify Proxy Works Locally
+
+```bash
+curl http://localhost
+```
+
+Should return your app's HTML (not a connection error).
+
+---
+
+## Phase 5: Domain DNS Setup
+
+### 5.1 Add DNS A Record
+
+Go to your **domain registrar** (GoDaddy, Namecheap, Cloudflare, etc.):
+
+1. Find DNS settings
+2. Add **A Record**:
+   - **Name/Host:** `data` (or full domain `domain-here`)
+   - **Type:** A
+   - **Value:** `vps-ip` (your VPS IP)
+   - **TTL:** 3600 (or auto)
+3. Save
+
+### 5.2 Wait for Propagation
+
+DNS takes 5–15 minutes. Check status:
+
+```bash
+nslookup domain-here
+```
+
+Should return your VPS IP. If it still shows old IP, wait longer.
+
+---
+
+## Phase 6: SSL Certificate (HTTPS)
+
+### 6.1 Get Certificate from Let's Encrypt
+
+**Wait until DNS is live before this step** (from Phase 5).
+
+```bash
+sudo certbot --nginx -d domain-here
+```
+
+Follow prompts:
+- Enter email address
+- Accept TOS (press **A**)
+- Decline email sharing (press **N**)
+
+Certbot auto-updates Nginx config for HTTPS.
+
+### 6.2 Verify SSL Works
+
+```bash
+curl https://domain-here
+```
+
+Should return app HTML (no SSL errors).
+
+### 6.3 Check Certificate Renewal
+
+```bash
+sudo certbot renew --dry-run
+```
+
+Should show success. Certificates auto-renew every 90 days.
+
+---
+
+## Phase 7: Verification
+
+### 7.1 Test All Endpoints
+
+```bash
+# HTTP redirect to HTTPS
+curl -I http://domain-here
+
+# HTTPS (should be 200)
+curl -I https://domain-here
+
+# API endpoint
+curl https://domain-here/api/keys/verify
+```
+
+### 7.2 Check App Status
+
+```bash
+pm2 status
+pm2 logs soul-dd
+```
+
+### 7.3 Monitor Resources
+
+```bash
+pm2 monit
+```
+
+Shows CPU, memory, uptime.
+
+---
+
+## Common Commands (Ongoing)
+
+### Restart App
+
+```bash
+pm2 restart soul-dd
+```
+
+### Stop App
+
+```bash
+pm2 stop soul-dd
+```
+
+### Start App
+
+```bash
+pm2 start soul-dd
+```
+
+### View Logs
+
+```bash
+pm2 logs soul-dd --lines 100
+```
+
+### Reload App (Zero Downtime)
+
+```bash
+pm2 reload soul-dd
+```
+
+### Restart Nginx
+
+```bash
+sudo systemctl restart nginx
+```
+
+### Check Nginx Status
+
+```bash
+sudo systemctl status nginx
+```
+
+### Renew SSL Manually
+
+```bash
+sudo certbot renew --force-renewal
+```
+
+---
+
+## Troubleshooting
+
+### App Won't Start
+
+```bash
+pm2 logs soul-dd
+```
+
+Check for errors. Common issues:
+- Missing `.env` variables
+- Port 3000 already in use
+- Database file permissions
+
+### Domain Not Resolving
+
+```bash
+nslookup domain-here
+dig domain-here
+```
+
+If showing wrong IP, DNS hasn't propagated. Wait 15 min and retry.
+
+### SSL Certificate Errors
+
+```bash
+sudo certbot certificates
+```
+
+Check expiry date. Renew if needed:
+
+```bash
+sudo certbot renew
+```
+
+### Connection Refused / Timeout
+
+- Check app is running: `pm2 status`
+- Check Nginx is running: `sudo systemctl status nginx`
+- Check port 3000: `lsof -i :3000`
+- Check port 80/443: `sudo lsof -i :80`
+
+### Nginx Returns 502 Bad Gateway
+
+App on port 3000 is likely down:
+
+```bash
+pm2 restart soul-dd
+sudo systemctl restart nginx
+```
+
+---
+
+## Full Redeploy (If Starting Fresh)
+
+If you need to redeploy everything from scratch:
+
+```bash
+# 1. Stop and delete old app
+pm2 delete soul-dd
+pm2 save
+
+# 2. Clean directory
+cd /home/ubuntu
+rm -rf site/
+
+# 3. Upload new site.zip (from Windows)
+# scp -i "soul.pem" "C:\...\site.zip" ubuntu@YOUR_IP:/home/ubuntu/
+
+# 4. Extract and install
+unzip site.zip -d site/
+cd site
+npm install
+
+# 5. Update .env with new domain
+nano .env
+
+# 6. Start app
+pm2 start app.js --name "soul-dd"
+pm2 startup
+pm2 save
+
+# 7. Restart Nginx
+sudo systemctl restart nginx
+
+# 8. Check logs
+pm2 logs soul-dd
+```
+
+---
+
+## Quick Reference Sheet
+
+| Task | Command |
+|------|---------|
+| Connect to VPS | `ssh -i "KEY.pem" ubuntu@IP` |
+| Upload site | `scp -i "KEY.pem" site.zip ubuntu@IP:/home/ubuntu/` |
+| View app logs | `pm2 logs soul-dd` |
+| Restart app | `pm2 restart soul-dd` |
+| Check DNS | `nslookup domain.shop` |
+| Renew SSL | `sudo certbot renew` |
+| Restart Nginx | `sudo systemctl restart nginx` |
+| Stop app | `pm2 stop soul-dd` |
+| SSH into prod | `ssh -i "KEY.pem" ubuntu@vps-ip` |
+
+---
+
+## Deployment Checklist
+
+Before considering deployment complete:
+
+- [ ] App running: `pm2 status` shows online
+- [ ] Domain resolves: `nslookup` returns correct IP
+- [ ] HTTP works: `curl http://domain.shop` returns app
+- [ ] HTTPS works: `curl https://domain.shop` returns app
+- [ ] SSL valid: No browser warnings
+- [ ] API responds: `curl https://domain.shop/api/...`
+- [ ] Auto-restart enabled: `pm2 startup` and `pm2 save` run
+- [ ] Logs clean: `pm2 logs` shows no errors
+
+---
+
+## Support / Debugging
+
+If something breaks, follow this order:
+
+1. Check app logs: `pm2 logs soul-dd`
+2. Check Nginx logs: `sudo tail -f /var/log/nginx/error.log`
+3. Check if ports are listening: `sudo lsof -i :3000`, `sudo lsof -i :80`
+4. Restart app: `pm2 restart soul-dd`
+5. Restart Nginx: `sudo systemctl restart nginx`
+
+If still broken, share:
+- Output of `pm2 logs soul-dd`
+- Output of `curl http://localhost:3000`
+- Output of `sudo nginx -t`

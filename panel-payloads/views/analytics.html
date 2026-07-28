@@ -1,0 +1,36 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.5.1/css/all.min.css"><link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@600;700;800;900&family=Rajdhani:wght@400;500;600;700&family=JetBrains+Mono&display=swap" rel="stylesheet"><link rel="stylesheet" href="/static/style.css"><title>SOUL DD · Analytics</title></head><body>
+<header><div class="header-content"><div class="logo"><i class="fas fa-skull"></i> SOUL DD</div><nav>
+<a href="/dashboard" data-key="dashboard"><i class="fas fa-gauge-high"></i> Dashboard</a>
+<a href="/keys" data-key="keys"><i class="fas fa-key"></i> Keys</a>
+<a href="/devices" data-key="devices"><i class="fas fa-mobile-screen"></i> Devices</a>
+<a href="/users" data-key="users"><i class="fas fa-users"></i> Users</a>
+<a href="/apk" data-key="apk"><i class="fas fa-android"></i> APK</a>
+<a href="/control" data-key="control"><i class="fas fa-sliders"></i> Control</a>
+<a href="/analytics" data-key="analytics"><i class="fas fa-chart-line"></i> Analytics</a>
+<a href="/notifications" data-key="notifications"><i class="fas fa-bell"></i> Alerts</a>
+<a href="/promos" data-key="promos"><i class="fas fa-ticket"></i> Promos</a>
+<a href="/admin-stats" data-key="admin-stats"><i class="fas fa-crown"></i> Admin</a>
+<a href="#" onclick="logout();return false;"><i class="fas fa-right-from-bracket"></i> Logout</a>
+</nav></div></header>
+<div class="container">
+<h1><i class="fas fa-chart-line" style="color:var(--ember)"></i> ANALYTICS</h1>
+<div class="stats-grid" id="grid"></div>
+<div class="card"><h2><i class="fas fa-key"></i> Keys Insights</h2><div id="keys">Loading...</div></div>
+<div class="card"><h2><i class="fas fa-mobile-screen"></i> Device Stats</h2><div id="dev">Loading...</div></div>
+<div class="card"><h2><i class="fas fa-scroll"></i> Recent Events</h2>
+<div id="evLoad" class="loading"><div class="spinner"></div></div>
+<div id="evTbl" style="display:none;overflow-x:auto"><table><thead><tr><th>When</th><th>Type</th><th>User</th><th>Key</th><th>Details</th></tr></thead><tbody id="evBody"></tbody></table></div></div>
+</div>
+<script src="/static/app.js"></script>
+<script>
+document.querySelector('nav a[data-key="analytics"]').classList.add('active');
+function card(icon,label,val){return `<div class="stat-card"><div class="stat-icon"><i class="fa ${icon}"></i></div><div class="stat-value">${val||0}</div><div class="stat-label">${label}</div></div>`;}
+(async()=>{const u=await requireAuth();if(!u)return;
+try{const o=await api('/api/analytics/overview');
+$('#grid').innerHTML=card('fa-key','Keys',o.total_keys)+card('fa-bolt','Active',o.active_keys)+card('fa-mobile-screen','Devices',o.total_devices)+card('fa-users','Users',o.total_users)+card('fa-download','Downloads',o.total_downloads)+card('fa-bell','Events',o.total_events);
+}catch(e){$('#grid').innerHTML='<div class="alert alert-error">Failed: '+e.message+'</div>';}
+try{const k=await api('/api/analytics/keys');$('#keys').innerHTML='<pre style="color:var(--text-2);font-size:12px">'+JSON.stringify(k,null,2)+'</pre>';}catch{$('#keys').innerHTML='<p class="muted">No data</p>';}
+try{const d=await api('/api/analytics/devices');$('#dev').innerHTML='<pre style="color:var(--text-2);font-size:12px">'+JSON.stringify(d,null,2)+'</pre>';}catch{$('#dev').innerHTML='<p class="muted">No data</p>';}
+try{const e=await api('/api/analytics/events');const rows=(e.events||[]).slice(0,50).map(x=>`<tr><td>${fmtDate(x.created_at)}</td><td><span class="chip">${x.event_type}</span></td><td>${x.username||'-'}</td><td><code>${(x.key_value||'').substring(0,12)}</code></td><td>${(x.details||'').substring(0,60)}</td></tr>`).join('');
+$('#evBody').innerHTML=rows||'<tr><td colspan=5 class="muted">No events</td></tr>';$('#evLoad').style.display='none';$('#evTbl').style.display='block';}catch(err){$('#evLoad').innerHTML='<p class="muted">Events unavailable</p>';}})();
+</script></body></html>

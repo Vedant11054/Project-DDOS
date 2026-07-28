@@ -1,0 +1,266 @@
+/**
+ * Device Management Routes
+ * Handles multi-device licensing for license keys
+ */
+
+const express = require('express');
+const { db, audit, getDeviceBindings, canBindDevice, bindDevice, updateDeviceActivity, logEvent } = require('../db/database-v4');
+const { authRequired } = require('../middleware/auth');
+const { recordVerifyFail } = require('../middleware/security');
+
+const router = express.Router();
+
+/**
+ * GET /api/devices?key=XXX
+ * List all devices bound to this key
+ */
+router.get('/', (req, res) => {
+  const keyValue = req.query.key;
+  
+  if (!keyValue) {
+    return res.status(400).json({ error: 'missing_key' });
+  }
+
+  // Verify key exists and is valid
+  const key = db.prepare('SELECT * FROM license_keys WHERE key_value = ?').get(keyValue);
+  if (!key) {
+    recordVerifyFail(req.ip);
+    return res.status(404).json({ error: 'invalid_key' });
+  }
+
+  // Check if key is expired
+  if (key.duration_type !== 'lifetime') {
+    const now = new Date();
+    const exp = new Date(key.expires_at);
+    if (exp <= now) {
+      return res.status(403).json({ error: 'key_expired' });
+    }
+  }
+
+  // Get all bound devices
+  const devices = getDeviceBindings(key.id);
+  
+  // Remove sensitive info
+  const sanitized = devices.map(d => ({
+    id: d.id,
+    device_id: d.device_id,
+    device_name: d.device_name,
+    device_type: d.device_type,
+    device_model: d.device_model,
+    device_brand: d.device_brand,
+    android_version: d.android_version,
+    app_version: d.app_version,
+    first_seen: d.first_seen,
+    last_active: d.last_active,
+    approved: Boolean(d.approved)
+  }));
+
+  res.json({
+    success: true,
+    key_id: key.id,
+    max_devices: key.max_devices,
+    current_devices: devices.length,
+    devices: sanitized
+  });
+});
+
+/**
+ * POST /api/devices/bind?key=XXX
+ * Bind a new device to this key
+ * Body: { device_id, device_name?, device_model?, device_brand?, android_version?, app_version? }
+ */
+router.post('/bind', (req, res) => {
+  const keyValue = req.query.key;
+  const { device_id, device_name, device_model, device_brand, android_version, app_version } = req.body;
+
+  if (!keyValue || !device_id) {
+    return res.status(400).json({ error: 'missing_params' });
+  }
+
+  // Verify key
+  const key = db.prepare('SELECT * FROM license_keys WHERE key_value = ?').get(keyValue);
+  if (!key) {
+    recordVerifyFail(req.ip);
+    return res.status(404).json({ error: 'invalid_key' });
+  }
+
+  // Check if key is expired
+  if (key.duration_type !== 'lifetime') {
+    const now = new Date();
+    const exp = new Date(key.expires_at);
+    if (exp <= now) {
+      return res.status(403).json({ error: 'key_expired' });
+    }
+  }
+
+  // Check if device already bound
+  const existingBinding = db.prepare('SELECT * FROM device_bindings WHERE key_id = ? AND device_id = ?').get(key.id, device_id);
+  if (existingBinding) {
+    // Update last active
+    updateDeviceActivity(key.id, device_id);
+    return res.json({
+      success: true,
+      message: 'device_already_bound',
+      device: {
+        id: existingBinding.id,
+        device_id: existingBinding.device_id,
+        device_name: existingBinding.device_name,
+        approved: Boolean(existingBinding.approved)
+      }
+    });
+  }
+
+  // Check device limit
+  if (!canBindDevice(key.id)) {
+    return res.status(403).json({ 
+      error: 'device_limit_reached',
+      max_devices: key.max_devices
+    });
+  }
+
+  // Bind device
+  const success = bindDevice(key.id, device_id, {
+    device_name,
+    device_model,
+    device_brand,
+    android_version,
+    app_version,
+    ip_address: req.ip,
+    device_type: 'mobile'
+  });
+
+  if (!success) {
+    return res.status(500).json({ error: 'bind_failed' });
+  }
+
+  // Get the newly bound device
+  const newDevice = db.prepare('SELECT * FROM device_bindings WHERE key_id = ? AND device_id = ?').get(key.id, device_id);
+
+  // Log event
+  logEvent('device_bound', key.assigned_to, key.id, device_id, { device_model, device_brand });
+
+  // Audit log
+  audit(key.assigned_to || 0, 'device_bound', key.id, { device_id, device_model });
+
+  res.json({
+    success: true,
+    message: 'device_bound_successfully',
+    device: {
+      id: newDevice.id,
+      device_id: newDevice.device_id,
+      device_name: newDevice.device_name,
+      approved: Boolean(newDevice.approved),
+      first_seen: newDevice.first_seen
+    }
+  });
+});
+
+/**
+ * DELETE /api/devices/:device_binding_id?key=XXX
+ * Remove a device binding
+ */
+router.delete('/:id', (req, res) => {
+  const keyValue = req.query.key;
+  const deviceBindingId = parseInt(req.params.id);
+
+  if (!keyValue || !deviceBindingId) {
+    return res.status(400).json({ error: 'missing_params' });
+  }
+
+  // Verify key
+  const key = db.prepare('SELECT * FROM license_keys WHERE key_value = ?').get(keyValue);
+  if (!key) {
+    recordVerifyFail(req.ip);
+    return res.status(404).json({ error: 'invalid_key' });
+  }
+
+  // Get device binding
+  const binding = db.prepare('SELECT * FROM device_bindings WHERE id = ? AND key_id = ?').get(deviceBindingId, key.id);
+  if (!binding) {
+    return res.status(404).json({ error: 'device_not_found' });
+  }
+
+  // Delete binding
+  db.prepare('DELETE FROM device_bindings WHERE id = ?').run(deviceBindingId);
+
+  // Log event
+  logEvent('device_unbound', key.assigned_to, key.id, binding.device_id);
+
+  // Audit log
+  audit(key.assigned_to || 0, 'device_unbound', key.id, { device_id: binding.device_id });
+
+  res.json({
+    success: true,
+    message: 'device_removed',
+    device_id: binding.device_id
+  });
+});
+
+/**
+ * PUT /api/devices/:device_binding_id?key=XXX
+ * Update device information (e.g., rename device)
+ * Body: { device_name }
+ */
+router.put('/:id', (req, res) => {
+  const keyValue = req.query.key;
+  const deviceBindingId = parseInt(req.params.id);
+  const { device_name } = req.body;
+
+  if (!keyValue || !deviceBindingId) {
+    return res.status(400).json({ error: 'missing_params' });
+  }
+
+  // Verify key
+  const key = db.prepare('SELECT * FROM license_keys WHERE key_value = ?').get(keyValue);
+  if (!key) {
+    recordVerifyFail(req.ip);
+    return res.status(404).json({ error: 'invalid_key' });
+  }
+
+  // Get device binding
+  const binding = db.prepare('SELECT * FROM device_bindings WHERE id = ? AND key_id = ?').get(deviceBindingId, key.id);
+  if (!binding) {
+    return res.status(404).json({ error: 'device_not_found' });
+  }
+
+  // Update device name
+  if (device_name !== undefined) {
+    db.prepare('UPDATE device_bindings SET device_name = ? WHERE id = ?').run(device_name, deviceBindingId);
+  }
+
+  // Get updated binding
+  const updated = db.prepare('SELECT * FROM device_bindings WHERE id = ?').get(deviceBindingId);
+
+  res.json({
+    success: true,
+    message: 'device_updated',
+    device: {
+      id: updated.id,
+      device_id: updated.device_id,
+      device_name: updated.device_name,
+      device_model: updated.device_model
+    }
+  });
+});
+
+module.exports = router;
+
+// Get all devices (admin only)
+router.get('/all', authRequired, (req, res) => {
+  try {
+    const isOwner = req.user.role === 'owner';
+    
+    const devices = db.prepare(`
+      SELECT 
+        db.*,
+        lk.key_value
+      FROM device_bindings db
+      LEFT JOIN license_keys lk ON db.key_id = lk.id
+      ORDER BY db.last_active DESC
+    `).all();
+    
+    res.json(devices);
+  } catch (error) {
+    res.status(500).json({ error: 'server_error' });
+  }
+});

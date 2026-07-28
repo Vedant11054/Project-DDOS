@@ -1,0 +1,51 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.5.1/css/all.min.css"><link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@600;700;800;900&family=Rajdhani:wght@400;500;600;700&family=JetBrains+Mono&display=swap" rel="stylesheet"><link rel="stylesheet" href="/static/style.css"><title>SOUL DD · Control</title></head><body>
+<header><div class="header-content"><div class="logo"><i class="fas fa-skull"></i> SOUL DD</div><nav>
+<a href="/dashboard" data-key="dashboard"><i class="fas fa-gauge-high"></i> Dashboard</a>
+<a href="/keys" data-key="keys"><i class="fas fa-key"></i> Keys</a>
+<a href="/devices" data-key="devices"><i class="fas fa-mobile-screen"></i> Devices</a>
+<a href="/users" data-key="users"><i class="fas fa-users"></i> Users</a>
+<a href="/apk" data-key="apk"><i class="fas fa-android"></i> APK</a>
+<a href="/control" data-key="control"><i class="fas fa-sliders"></i> Control</a>
+<a href="/analytics" data-key="analytics"><i class="fas fa-chart-line"></i> Analytics</a>
+<a href="/notifications" data-key="notifications"><i class="fas fa-bell"></i> Alerts</a>
+<a href="/promos" data-key="promos"><i class="fas fa-ticket"></i> Promos</a>
+<a href="/admin-stats" data-key="admin-stats"><i class="fas fa-crown"></i> Admin</a>
+<a href="#" onclick="logout();return false;"><i class="fas fa-right-from-bracket"></i> Logout</a>
+</nav></div></header>
+<div class="container">
+<h1><i class="fas fa-sliders" style="color:var(--ember)"></i> APP CONTROL</h1>
+<div class="grid-2">
+<div class="card"><h2><i class="fas fa-wrench"></i> Maintenance Mode</h2>
+<p class="muted" id="mStatus">Checking...</p>
+<div class="row mt-20">
+<button class="btn btn-danger" onclick="mEnable()"><i class="fa fa-power-off"></i> ENABLE</button>
+<button class="btn btn-success" onclick="mDisable()"><i class="fa fa-check"></i> DISABLE</button>
+</div>
+<div class="field mt-20"><label>Message</label><textarea id="mMsg" rows="2" placeholder="We're down for maintenance..."></textarea></div>
+</div>
+<div class="card"><h2><i class="fas fa-skull-crossbones"></i> Kill Switch</h2>
+<p class="muted" id="kStatus">Checking...</p>
+<div class="row mt-20">
+<button class="btn btn-danger" onclick="kEnable()"><i class="fa fa-ban"></i> ACTIVATE</button>
+<button class="btn btn-success" onclick="kDisable()"><i class="fa fa-check"></i> DEACTIVATE</button>
+</div>
+</div>
+</div>
+<div class="card"><h2><i class="fas fa-cog"></i> Remote Config</h2>
+<div id="cfgLoad" class="loading"><div class="spinner"></div></div>
+<div id="cfgList" style="display:none" class="grid-2"></div>
+</div>
+</div>
+<script src="/static/app.js"></script>
+<script>
+document.querySelector('nav a[data-key="control"]').classList.add('active');
+async function mStatus(){try{const d=await api('/api/config/maintenance/status');$('#mStatus').innerHTML=d.active?'<span class="badge badge-danger">ACTIVE</span> '+(d.message||''):'<span class="badge badge-success">NORMAL</span>';}catch{}}
+async function mEnable(){try{await api('/api/config/maintenance/enable',{method:'POST',body:{message:$('#mMsg').value}});toast('Maintenance ON','ok');mStatus();}catch(e){toast(e.data?.error||'Failed','err');}}
+async function mDisable(){try{await api('/api/config/maintenance/disable',{method:'POST'});toast('Maintenance OFF','ok');mStatus();}catch(e){toast(e.data?.error||'Failed','err');}}
+async function kEnable(){try{await api('/api/config/killswitch/enable',{method:'POST'});toast('Killswitch ON','ok');}catch(e){toast(e.data?.error||'Failed','err');}}
+async function kDisable(){try{await api('/api/config/killswitch/disable',{method:'POST'});toast('Killswitch OFF','ok');}catch(e){toast(e.data?.error||'Failed','err');}}
+window.mEnable=mEnable;window.mDisable=mDisable;window.kEnable=kEnable;window.kDisable=kDisable;
+async function loadCfg(){try{const d=await api('/api/config/');const list=$('#cfgList');list.innerHTML=Object.entries(d.configs||d||{}).map(([k,v])=>`<div class="field"><label>${k}</label><input value="${typeof v==='object'?JSON.stringify(v):v}" data-key="${k}"></div>`).join('')||'<p class="muted">No configs</p>';
+$('#cfgLoad').style.display='none';list.style.display='grid';}catch(e){$('#cfgLoad').innerHTML='<p class="muted">Config unavailable</p>';}}
+(async()=>{const u=await requireAuth();if(u){mStatus();loadCfg();}})();
+</script></body></html>

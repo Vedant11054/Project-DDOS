@@ -1,0 +1,50 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.5.1/css/all.min.css"><link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@600;700;800;900&family=Rajdhani:wght@400;500;600;700&family=JetBrains+Mono&display=swap" rel="stylesheet"><link rel="stylesheet" href="/static/style.css"><title>SOUL DD · Dashboard</title></head><body>
+<header><div class="header-content"><div class="logo"><i class="fas fa-skull"></i> SOUL DD</div><nav>
+<a href="/dashboard" data-key="dashboard"><i class="fas fa-gauge-high"></i> Dashboard</a>
+<a href="/keys" data-key="keys"><i class="fas fa-key"></i> Keys</a>
+<a href="/devices" data-key="devices"><i class="fas fa-mobile-screen"></i> Devices</a>
+<a href="/users" data-key="users"><i class="fas fa-users"></i> Users</a>
+<a href="/apk" data-key="apk"><i class="fas fa-android"></i> APK</a>
+<a href="/control" data-key="control"><i class="fas fa-sliders"></i> Control</a>
+<a href="/analytics" data-key="analytics"><i class="fas fa-chart-line"></i> Analytics</a>
+<a href="/notifications" data-key="notifications"><i class="fas fa-bell"></i> Alerts</a>
+<a href="/promos" data-key="promos"><i class="fas fa-ticket"></i> Promos</a>
+<a href="/admin-stats" data-key="admin-stats"><i class="fas fa-crown"></i> Admin</a>
+<a href="#" onclick="logout();return false;"><i class="fas fa-right-from-bracket"></i> Logout</a>
+</nav></div></header>
+<div class="container">
+<h1><i class="fas fa-fire" style="color:var(--ember)"></i> WELCOME, <span id="uname">AGENT</span></h1>
+<div class="stats-grid">
+  <div class="stat-card"><div class="stat-icon"><i class="fas fa-key"></i></div><div class="stat-value" id="sTotal">0</div><div class="stat-label">Total Keys</div></div>
+  <div class="stat-card"><div class="stat-icon"><i class="fas fa-bolt"></i></div><div class="stat-value" id="sActive">0</div><div class="stat-label">Active Keys</div></div>
+  <div class="stat-card"><div class="stat-icon"><i class="fas fa-hourglass-half"></i></div><div class="stat-value" id="sExp">0</div><div class="stat-label">Expiring 7d</div></div>
+  <div class="stat-card"><div class="stat-icon"><i class="fas fa-users"></i></div><div class="stat-value" id="sUsers">0</div><div class="stat-label">Users</div></div>
+  <div class="stat-card"><div class="stat-icon"><i class="fas fa-mobile-screen"></i></div><div class="stat-value" id="sDev">0</div><div class="stat-label">Devices</div></div>
+</div>
+<div class="card"><h2><i class="fas fa-rocket"></i> Quick Ops</h2>
+<div class="row">
+<a href="/keys" class="btn"><i class="fas fa-plus"></i> New Key</a>
+<a href="/users" class="btn btn-secondary"><i class="fas fa-user-plus"></i> Users</a>
+<a href="/apk" class="btn btn-secondary"><i class="fas fa-upload"></i> Upload APK</a>
+<a href="/control" class="btn btn-secondary"><i class="fas fa-toggle-on"></i> Controls</a>
+<a href="/analytics" class="btn btn-secondary"><i class="fas fa-chart-bar"></i> Analytics</a>
+</div></div>
+<div class="card"><h2><i class="fas fa-scroll"></i> Recent Activity</h2>
+<div id="loading" class="loading"><div class="spinner"></div><p>Loading...</p></div>
+<table id="actTable" style="display:none"><thead><tr><th>When</th><th>Actor</th><th>Action</th><th>Details</th></tr></thead><tbody id="actBody"></tbody></table>
+</div>
+<div class="card"><h2><i class="fas fa-headset"></i> Support</h2>
+<p class="muted" style="margin-bottom:14px">Need help? Reach out instantly on Telegram.</p>
+<a href="https://t.me/soulcracks_owner" target="_blank" class="btn btn-success"><i class="fab fa-telegram"></i> @soulcracks_owner</a></div>
+</div>
+<script src="/static/app.js"></script>
+<script>
+document.querySelector('nav a[data-key="dashboard"]').classList.add('active');
+(async()=>{const u=await requireAuth();if(!u)return;$('#uname').textContent=u.username.toUpperCase();
+try{const d=await api('/dashboard/stats');
+$('#sTotal').textContent=d.stats.totalKeys||0;$('#sActive').textContent=d.stats.activeKeys||0;
+$('#sExp').textContent=d.stats.expiringSoon||0;$('#sUsers').textContent=d.stats.totalUsers||0;
+try{const dv=await api('/api/devices/all').then(r=>({devices:Array.isArray(r)?r:(r.devices||[])}));$('#sDev').textContent=(dv.devices||[]).length;}catch{}
+const body=$('#actBody');body.innerHTML=(d.recent_activity||[]).map(r=>`<tr><td>${fmtDate(r.created_at)}</td><td>${r.actor_username||'-'}</td><td><span class="chip">${r.action}</span></td><td>${r.details||''}</td></tr>`).join('')||'<tr><td colspan=4 class="muted">No activity</td></tr>';
+$('#loading').style.display='none';$('#actTable').style.display='table';}catch(e){$('#loading').innerHTML='<p class="alert alert-error">Failed to load</p>';}})();
+</script></body></html>

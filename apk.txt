@@ -1,0 +1,572 @@
+# APK Build Guide - Soul DD Android App
+
+**Last Updated:** 2026-06-09  
+**Project Type:** Android (Kotlin + Gradle)  
+**Target API:** 35 (Android 15)  
+**Min SDK:** 21  
+**VPS:** Ubuntu 22.04 on AWS EC2  
+
+---
+
+## Prerequisites
+
+- VPS with fresh Ubuntu 22.04
+- APK source code (`apk.zip`)
+- Keystore file (`soul.keystore` - included in zip)
+- SSH access to VPS
+
+---
+
+## Phase 1: Install Build Tools
+
+### 1.1 Connect to VPS
+
+```bash
+ssh -i "YOUR_KEY.pem" ubuntu@YOUR_VPS_IP
+```
+
+### 1.2 Update System
+
+```bash
+sudo apt update
+sudo apt upgrade -y
+```
+
+### 1.3 Install Java Development Kit (JDK 11+)
+
+The project requires JDK 11 minimum (see `sourceCompatibility = JavaVersion.VERSION_11`).
+
+```bash
+sudo apt install -y openjdk-11-jdk openjdk-11-jdk-headless
+java -version
+javac -version
+```
+
+Should show Java 11.x.x
+
+### 1.4 Install Dependencies
+
+```bash
+sudo apt install -y \
+  git \
+  curl \
+  wget \
+  unzip \
+  build-essential \
+  libssl-dev
+```
+
+### 1.5 Install Android SDK
+
+Create SDK directory:
+
+```bash
+mkdir -p ~/android-sdk
+cd ~/android-sdk
+```
+
+Download Android SDK Tools (command-line):
+
+```bash
+wget https://dl.google.com/android/repository/commandlinetools-linux-10406996_latest.zip
+unzip commandlinetools-linux-10406996_latest.zip
+rm commandlinetools-linux-10406996_latest.zip
+```
+
+Set environment variables:
+
+```bash
+echo 'export ANDROID_SDK_ROOT=~/android-sdk' >> ~/.bashrc
+echo 'export PATH=$ANDROID_SDK_ROOT/cmdline-tools/latest/bin:$PATH' >> ~/.bashrc
+source ~/.bashrc
+```
+
+Create `latest` directory:
+
+```bash
+mkdir -p ~/android-sdk/cmdline-tools/latest
+mv ~/android-sdk/cmdline-tools/* ~/android-sdk/cmdline-tools/latest/ 2>/dev/null || true
+```
+
+### 1.6 Accept Android Licenses
+
+```bash
+yes | ~/android-sdk/cmdline-tools/latest/bin/sdkmanager --licenses
+```
+
+### 1.7 Install Required SDK Components
+
+Install specific versions for the project:
+
+```bash
+~/android-sdk/cmdline-tools/latest/bin/sdkmanager \
+  "platforms;android-35" \
+  "build-tools;35.0.0" \
+  "platform-tools"
+```
+
+This may take 5–10 minutes.
+
+### 1.8 Verify Installation
+
+```bash
+~/android-sdk/cmdline-tools/latest/bin/sdkmanager --list_installed
+```
+
+Should show:
+- `platforms;android-35`
+- `build-tools;35.0.0`
+- `platform-tools`
+
+---
+
+## Phase 2: Upload & Extract APK Source
+
+### 2.1 Upload APK Zip (From Your Local Machine)
+
+On **Windows PowerShell**:
+
+```powershell
+scp -i "SADAB_MOD_OWNER.pem" "C:\path\to\apk.zip" ubuntu@YOUR_VPS_IP:/home/ubuntu/
+```
+
+On **Mac/Linux**:
+
+```bash
+scp -i "path/to/key.pem" /path/to/apk.zip ubuntu@YOUR_VPS_IP:/home/ubuntu/
+```
+
+### 2.2 Extract on VPS
+
+```bash
+cd /home/ubuntu
+unzip apk.zip -d apk-build
+cd apk-build
+ls -la
+```
+
+You should see: `app/`, `build.gradle.kts`, `gradlew`, `settings.gradle.kts`, etc.
+
+### 2.3 Make Gradlew Executable
+
+```bash
+chmod +x gradlew
+```
+
+---
+
+## Phase 3: Configure Build
+
+### 3.1 Check for soul.keystore
+
+The keystore should be in the zip:
+
+```bash
+find . -name "soul.keystore" -o -name "*.keystore"
+```
+
+If found, note its location (typically `../soul.keystore` or `./soul.keystore`).
+
+If **NOT found**, you need to create a signed keystore or use debug build (see Phase 4, Option 2).
+
+### 3.2 Create/Update local.properties
+
+```bash
+cat > local.properties << 'EOF'
+sdk.dir=/home/ubuntu/android-sdk
+ndk.dir=/home/ubuntu/android-sdk/ndk/25.2.9519653
+EOF
+```
+
+Verify:
+
+```bash
+cat local.properties
+```
+
+### 3.3 Set Keystore Environment Variables
+
+If building **release APK** (signed):
+
+```bash
+export SOUL_KEYSTORE_PWD="Soul@8881"
+export SOUL_KEY_PWD="Soul@8881"
+```
+
+**Note:** These defaults are from `build.gradle.kts`. If your keystore has different passwords, update them:
+
+```bash
+export SOUL_KEYSTORE_PWD="your_actual_password"
+export SOUL_KEY_PWD="your_actual_password"
+```
+
+Verify keystore exists:
+
+```bash
+ls -la ../../soul.keystore 2>/dev/null || echo "Keystore not found - will build debug APK instead"
+```
+
+---
+
+## Phase 4: Build APK
+
+### Option A: Release Build (Signed) — Recommended
+
+**Only if `soul.keystore` exists.**
+
+```bash
+./gradlew clean
+./gradlew assembleRelease
+```
+
+This will:
+1. Download Gradle dependencies (~500MB)
+2. Compile Kotlin source
+3. Link resources
+4. Sign with keystore
+5. Create release APK
+
+**Time:** 10–20 minutes on first build.
+
+### Option B: Debug Build (Unsigned) — Fallback
+
+If keystore is missing:
+
+```bash
+./gradlew clean
+./gradlew assembleDebug
+```
+
+Faster (~5 min) but unsigned. Suitable for testing.
+
+---
+
+## Phase 5: Verify Build Output
+
+### 5.1 Check Build Success
+
+```bash
+./gradlew clean
+./gradlew assembleRelease 2>&1 | tail -30
+```
+
+Last lines should show:
+
+```
+BUILD SUCCESSFUL in XXs
+```
+
+If `BUILD FAILED`:
+- Check error messages above
+- Common issues:
+  - Missing `soul.keystore` → use Debug build
+  - Wrong Java version → verify `java -version`
+  - Missing SDK components → rerun sdkmanager
+
+### 5.2 Find Generated APK
+
+**Release APK:**
+
+```bash
+ls -lah app/build/outputs/apk/release/*.apk
+```
+
+Typical output:
+
+```
+app/build/outputs/apk/release/app-release.apk (5–10 MB)
+```
+
+**Debug APK:**
+
+```bash
+ls -lah app/build/outputs/apk/debug/*.apk
+```
+
+### 5.3 Verify APK Size & Details
+
+```bash
+cd app/build/outputs/apk/release/
+ls -lh app-release.apk
+file app-release.apk
+```
+
+Should show:
+- Size: 5–10 MB
+- Type: `Zip archive data` (APK is a ZIP)
+
+---
+
+## Phase 6: Download APK to Your Machine
+
+### Option 1: Via SCP (Recommended)
+
+On **your local machine** (Windows PowerShell/Mac Terminal):
+
+```powershell
+# Windows PowerShell
+scp -i "SADAB_MOD_OWNER.pem" ubuntu@YOUR_VPS_IP:/home/ubuntu/apk-build/app/build/outputs/apk/release/app-release.apk C:\Users\soulc\Downloads\
+```
+
+```bash
+# Mac/Linux
+scp -i "path/to/key.pem" ubuntu@YOUR_VPS_IP:/home/ubuntu/apk-build/app/build/outputs/apk/release/app-release.apk ~/Downloads/
+```
+
+### Option 2: Host on Web Server
+
+Copy APK to your Node.js app's public folder:
+
+```bash
+cp app/build/outputs/apk/release/app-release.apk /home/ubuntu/site/public/downloads/soul-dd-LATEST.apk
+```
+
+Then download via HTTPS:
+
+```bash
+curl https://domain-here/downloads/soul-dd-LATEST.apk -o ~/Downloads/app.apk
+```
+
+---
+
+## Full Build Script (Automated)
+
+Save this as `/home/ubuntu/build-apk.sh`:
+
+```bash
+#!/bin/bash
+set -e
+
+# Colors for output
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+RED='\033[0;31m'
+NC='\033[0m' # No Color
+
+echo -e "${YELLOW}=== Soul DD APK Build Script ===${NC}"
+
+# Set environment
+export ANDROID_SDK_ROOT=~/android-sdk
+export PATH=$ANDROID_SDK_ROOT/cmdline-tools/latest/bin:$PATH
+export SOUL_KEYSTORE_PWD="Soul@8881"
+export SOUL_KEY_PWD="Soul@8881"
+
+# Navigate to project
+cd /home/ubuntu/apk-build
+
+# Clean
+echo -e "${YELLOW}[1/4] Cleaning previous builds...${NC}"
+./gradlew clean
+
+# Build
+echo -e "${YELLOW}[2/4] Building release APK...${NC}"
+./gradlew assembleRelease
+
+# Verify
+echo -e "${YELLOW}[3/4] Verifying output...${NC}"
+if [ -f app/build/outputs/apk/release/app-release.apk ]; then
+    SIZE=$(ls -lh app/build/outputs/apk/release/app-release.apk | awk '{print $5}')
+    echo -e "${GREEN}[✓] Build successful!${NC}"
+    echo -e "${GREEN}APK: app/build/outputs/apk/release/app-release.apk (${SIZE})${NC}"
+else
+    echo -e "${RED}[✗] Build failed - APK not found${NC}"
+    exit 1
+fi
+
+# Optional: Copy to web server
+if [ -d "/home/ubuntu/site/public/downloads" ]; then
+    echo -e "${YELLOW}[4/4] Copying to web server...${NC}"
+    cp app/build/outputs/apk/release/app-release.apk /home/ubuntu/site/public/downloads/soul-dd-$(date +%Y%m%d_%H%M%S).apk
+    echo -e "${GREEN}[✓] Copied to public downloads${NC}"
+fi
+
+echo -e "${GREEN}=== Build Complete ===${NC}"
+```
+
+Make executable and run:
+
+```bash
+chmod +x /home/ubuntu/build-apk.sh
+/home/ubuntu/build-apk.sh
+```
+
+---
+
+## Troubleshooting
+
+### Build Fails: "Could not find android.jar for API level 35"
+
+Missing SDK components. Run:
+
+```bash
+~/android-sdk/cmdline-tools/latest/bin/sdkmanager "platforms;android-35" "build-tools;35.0.0"
+```
+
+### Build Fails: "gradlew not found"
+
+Not executable. Fix:
+
+```bash
+chmod +x gradlew
+```
+
+### Build Fails: "JAVA_HOME not set"
+
+Set Java:
+
+```bash
+export JAVA_HOME=/usr/lib/jvm/java-11-openjdk-amd64
+export PATH=$JAVA_HOME/bin:$PATH
+```
+
+### Build Fails: "Keystore not found"
+
+Use debug build instead:
+
+```bash
+./gradlew assembleDebug
+```
+
+### Build Hangs/Slow
+
+Gradle is downloading dependencies. Check progress:
+
+```bash
+# In another SSH terminal
+ps aux | grep gradle
+du -sh /home/ubuntu/.gradle  # Check cache size
+```
+
+First build takes 10–20 min. Subsequent builds are 2–5 min.
+
+### Cannot Download APK via SCP
+
+Verify file exists:
+
+```bash
+ls -la app/build/outputs/apk/release/
+```
+
+If missing, rebuild:
+
+```bash
+./gradlew clean assembleRelease
+```
+
+---
+
+## Common Commands
+
+| Task | Command |
+|------|---------|
+| **Clean build** | `./gradlew clean` |
+| **Release APK** | `./gradlew assembleRelease` |
+| **Debug APK** | `./gradlew assembleDebug` |
+| **Check APK** | `ls -lah app/build/outputs/apk/release/` |
+| **Download APK** | `scp -i KEY ubuntu@IP:/path/to/app-release.apk ~/Downloads/` |
+| **Set keystore pwd** | `export SOUL_KEYSTORE_PWD="pwd"` |
+| **Check Java** | `java -version` |
+| **Check Android SDK** | `~/android-sdk/cmdline-tools/latest/bin/sdkmanager --list_installed` |
+
+---
+
+## Build Output Structure
+
+After successful build:
+
+```
+apk-build/
+├── app/
+│   ├── build/
+│   │   ├── outputs/
+│   │   │   ├── apk/
+│   │   │   │   ├── release/
+│   │   │   │   │   └── app-release.apk  ← YOUR SIGNED APK
+│   │   │   │   └── debug/
+│   │   │   │       └── app-debug.apk    ← Unsigned debug APK
+│   │   │   └── bundle/
+│   │   │       ├── release/
+│   │   │       │   └── app-release.aab  ← Play Store format
+│   │   │       └── debug/
+│   │   └── ...
+│   └── src/
+├── build.gradle.kts
+├── gradlew
+└── ...
+```
+
+---
+
+## Quick Start (Copy-Paste)
+
+For fresh VPS:
+
+```bash
+# 1. Install everything
+sudo apt update && sudo apt install -y openjdk-11-jdk openjdk-11-jdk-headless git curl wget unzip build-essential libssl-dev
+mkdir -p ~/android-sdk && cd ~/android-sdk
+wget https://dl.google.com/android/repository/commandlinetools-linux-10406996_latest.zip
+unzip commandlinetools-linux-10406996_latest.zip
+mkdir -p ~/android-sdk/cmdline-tools/latest && mv ~/android-sdk/cmdline-tools/* ~/android-sdk/cmdline-tools/latest/ 2>/dev/null || true
+echo 'export ANDROID_SDK_ROOT=~/android-sdk' >> ~/.bashrc
+echo 'export PATH=$ANDROID_SDK_ROOT/cmdline-tools/latest/bin:$PATH' >> ~/.bashrc
+source ~/.bashrc
+
+# 2. Accept licenses
+yes | ~/android-sdk/cmdline-tools/latest/bin/sdkmanager --licenses
+
+# 3. Install SDK
+~/android-sdk/cmdline-tools/latest/bin/sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+
+# 4. Upload apk.zip (from your machine via SCP)
+# scp -i KEY apk.zip ubuntu@IP:/home/ubuntu/
+
+# 5. Extract and build
+cd ~/apk-build
+chmod +x gradlew
+export SOUL_KEYSTORE_PWD="Soul@8881"
+export SOUL_KEY_PWD="Soul@8881"
+./gradlew clean assembleRelease
+
+# 6. Find APK
+ls -lh app/build/outputs/apk/release/app-release.apk
+```
+
+---
+
+## Notes
+
+- **First build:** 15–20 min (downloads ~500MB dependencies)
+- **Subsequent builds:** 2–5 min (cached)
+- **APK size:** 5–10 MB (minified release build)
+- **Keystore:** Project uses `soul.keystore` (included in zip)
+- **Domain constants:** Baked into APK at build time (see `buildConfigField` in build.gradle.kts)
+- **HMAC secret:** Embedded at build time (must match panel .env)
+
+---
+
+## Deploy APK to Your Panel
+
+If you have the Node.js panel running:
+
+```bash
+# Copy latest APK to downloads folder
+cp app/build/outputs/apk/release/app-release.apk /home/ubuntu/site/public/downloads/soul-dd-latest.apk
+
+# Restart panel (optional, to pick up new file)
+pm2 restart soul-dd
+
+# Access via panel UI
+# https://domain-here/downloads/soul-dd-latest.apk
+```
+
+---
+
+## Support
+
+If build fails:
+1. Check output: `./gradlew clean assembleRelease 2>&1 | tail -50`
+2. Verify Java: `java -version` (should be 11+)
+3. Verify SDK: `~/android-sdk/cmdline-tools/latest/bin/sdkmanager --list_installed`
+4. Check Gradle cache: `rm -rf ~/.gradle/caches` (nuclear option)
+5. Share full error output
